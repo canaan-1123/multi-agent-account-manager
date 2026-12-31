@@ -1,0 +1,70 @@
+name: Build iOS Community IPA
+on:
+  push:
+    paths: [".github/workflows/ios-community.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ios-community:
+    name: iOS Community (Unsigned IPA)
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+      IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.x'
+          cache-dependency-path: src-tauri/mobile-sing-box/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+      - name: Ensure iOS CLI dependencies
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            tmp_xg="$(mktemp -d)"
+            if curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip" -o "$tmp_xg/xcodegen.zip"; then
+              unzip -q "$tmp_xg/xcodegen.zip" -d "$tmp_xg"
+              sudo install -m 0755 "$tmp_xg/xcodegen/bin/xcodegen" /usr/local/bin/xcodegen
+              if [ -d "$tmp_xg/xcodegen/share/xcodegen" ]; then
+                sudo mkdir -p /usr/local/share
+                sudo rm -rf /usr/local/share/xcodegen
+                sudo cp -R "$tmp_xg/xcodegen/share/xcodegen" /usr/local/share/xcodegen
+              fi
+            else
+              brew install xcodegen
+            fi
+            rm -rf "$tmp_xg"
+          fi
+          xcodegen --version
+          command -v pod >/dev/null 2>&1 || brew install cocoapods
+      - run: npm ci
+      - name: Build unsigned iOS IPA (community)
+        env:
+          DIEHAO_EDITION: community
+        run: bash scripts/build-ios-ipa.sh
+      - name: Rename and checksum
+        run: |
+          mv src-tauri/target/ios/account-manager-ios-unsigned.ipa src-tauri/target/ios/diehao-ios-community-unsigned.ipa
+          shasum -a 256 src-tauri/target/ios/diehao-ios-community-unsigned.ipa | tee src-tauri/target/ios/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: diehao-ios-community-ipa
+          path: |
+            src-tauri/target/ios/diehao-ios-community-unsigned.ipa
+            src-tauri/target/ios/SHA256SUMS.txt
+          if-no-files-found: error
